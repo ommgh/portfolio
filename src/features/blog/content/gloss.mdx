@@ -1,0 +1,147 @@
+---
+title: Making Text Shine Like Premium Packaging
+description: How I faked raised spot UV varnish on the web with one WebGL light, why it froze in production, and how I made it fast enough for phones.
+image: https://gloss.ommishra.in/opengraph-image
+icon: sparkles
+new: true
+createdAt: 2026-12-02
+updatedAt: 2026-12-02
+---
+
+Pick up some premium packaging, like the box a new phone comes in, and tilt it. The board is soft and matte, but the logo is shiny and a little raised. As you tilt, a streak of light slides across the letters.
+
+Printers call that **spot UV**: a thick, glossy varnish laid on just a few spots of the print.
+
+I wanted that feeling for [Onboarder](https://onboarder.store)'s landing page. So I built it, broke it in production, fixed it, and then pulled it out as a tiny library: [Gloss](https://gloss.ommishra.in).
+
+<FramedImage
+  src="/images/blog/gloss-hero.webp"
+  alt="The word Gloss in raised green varnish with a reflection across it"
+/>
+
+---
+
+## A gradient isn't enough
+
+My first try was a CSS gradient clipped to the text. It looks shiny in a screenshot and fake the moment you move. The highlight doesn't care about the shape of the letters, and real varnish has edges: a rounded lip that catches light on one side and goes dark on the other.
+
+So I needed real lighting. That means knowing the _height_ of the varnish at every pixel.
+
+---
+
+## Height from blur
+
+Here's the trick. Draw the text in a canvas, then blur it twice:
+
+- a **small blur** gives the rounded shoulder where varnish meets the paper
+- a **big blur** gives the slight dome of a thick pour
+
+Stack those, and you have a height map. Slopes give you surface normals, and once you have normals, you can light it like a 3D object.
+
+```ts
+float height(vec2 px) {
+  vec3 m = texture2D(uMask, px / uSize).rgb;
+  return m.g * uShoulder + m.b * uDome;
+}
+```
+
+I also added a bit of noise to the surface. Real cured varnish is never perfectly flat; printers call the ripple **orange peel**, and it's what makes the reflection look wet instead of plastic.
+
+The light is one long strip lamp, like a tube light in a shop, positioned in screen space. On desktop it follows your cursor. On phones it moves as you scroll, or when you tilt the phone. Every gloss on the page shares the same lamp, so they all catch the light together.
+
+---
+
+## It shipped. Then it froze.
+
+It looked great on my laptop. On production, people saw this:
+
+- the effect didn't work on first load, but did after a refresh
+- scroll fast to the footer and the light froze for good
+- on phones it almost never worked
+
+The cause was one "clever" line. If the engine saw a few slow frames, it switched to a **slow mode** that stopped following the pointer. Forever.
+
+And what makes frames slow? A page loading. Coming back from another page. A phone just being a phone. The engine lives for the whole session, so only a refresh reset it.
+
+The fix: never stop following. Drop the resolution instead.
+
+```ts
+if (pace > 26) {
+  level++ // shade at 75%, then 55%
+} else if (pace < 19) {
+  level-- // fast again? step back up
+}
+```
+
+While the light moves, it renders a bit softer. The moment it stops, one sharp frame. You can't see the difference in motion, and it never sticks.
+
+---
+
+## Don't read pixels back
+
+Every gloss element has its own canvas, so the shine scrolls perfectly with the page. But browsers only allow a handful of WebGL contexts, so there's one shared context, and each frame gets copied out into every canvas.
+
+That copy turned out to be the slow part. Drawing a WebGL canvas into a small 2D canvas makes the browser **read the pixels back from the GPU**, and it waits for the GPU to finish first.
+
+On Chrome there's a better way, and it's how Flutter Web renders: draw into an `OffscreenCanvas`, hand the frame over as a GPU texture, and crop it on the GPU.
+
+```ts
+const atlas = offscreen.transferToImageBitmap()
+
+for (const el of visible) {
+  const piece = await createImageBitmap(atlas, el.x, el.y, el.w, el.h)
+  el.ctx.transferFromImageBitmap(piece)
+}
+```
+
+No pixels leave the GPU. My first version resized the canvas for each element, which cost **0.5ms** each. Cropping one shared atlas costs **0.04ms**.
+
+---
+
+## Bake what doesn't move
+
+The orange peel noise was 32 `sin()` calls per pixel, every frame. But the surface of the varnish never changes, only the light does.
+
+So now the surface is worked out **once**, when the text first appears, and saved into a texture. Each frame only does the lighting. Same look, a fraction of the work, and the difference shows most on phones.
+
+---
+
+## Make it feel like CSS
+
+For the library, I didn't want people learning a new colour system. Gloss reads your styles:
+
+```tsx
+<Gloss as="h1" className="text-7xl text-emerald-900">
+  Shiny text
+</Gloss>
+
+<GlossSurface as="button" className="rounded-full bg-lime-300 px-6 py-3">
+  Get started
+</GlossSurface>
+```
+
+Text takes its varnish from `color`. Buttons take theirs from `background-color` and `border-radius`. Without WebGL you just see the normal element, so nothing breaks.
+
+<FramedImage
+  src="/images/blog/gloss-playground.webp"
+  alt="The Gloss playground with silver varnish text on black and controls for colour, text, depth and finish"
+/>
+
+There's also **clear varnish**: no ink at all, invisible until the light finds it. Printers use it for hidden patterns on luxury packaging.
+
+<FramedImage
+  src="/images/blog/gloss-ideas.webp"
+  alt="Gloss examples: a varnished price, a clear varnish dot pattern, and shiny buttons"
+/>
+
+---
+
+## Try it
+
+```bash
+npx shadcn@latest add https://gloss.ommishra.in/r/gloss.json
+```
+
+Three files land in your project, with no dependencies. Play with it at [gloss.ommishra.in](https://gloss.ommishra.in), or read the source on [GitHub](https://github.com/ommgh/gloss).
+
+Turns out the nicest thing on a box is the part you have to tilt to see.

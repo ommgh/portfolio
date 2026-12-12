@@ -75,6 +75,27 @@ export const PROJECTS: Project[] = [
     displayImage: "https://assets.ommishra.in/images/devtown-display.png",
   },
   {
+    id: "box",
+    title: "box",
+    code: "https://github.com/boxlx/box",
+    period: {
+      start: "11.2026",
+    },
+    link: "https://box.ommishra.in",
+    skills: [
+      "Open Source",
+      "Linux",
+      "Bash",
+      "Self-Hosting",
+      "AI Agents",
+      "Tailscale",
+    ],
+    description:
+      "Open-source installer and CLI that turns any fresh Ubuntu or Debian machine into a remote box for coding agents, with one config file, opt-in modules and a restore point before every change",
+    logo: "https://box.ommishra.in/box-app-icon-orange.svg",
+    displayImage: "https://box.ommishra.in/og.png",
+  },
+  {
     id: "upwell",
     title: "Upwell",
     code: "https://github.com/updateswell/upwell",

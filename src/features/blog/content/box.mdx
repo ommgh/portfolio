@@ -1,0 +1,148 @@
+---
+title: Giving My Coding Agents a Box of Their Own
+description: Why I built box, a one-command installer that turns any Linux machine into a remote home for coding agents, and why it's not a distro.
+image: https://box.ommishra.in/og.png
+icon: box
+new: true
+createdAt: 2026-12-13
+updatedAt: 2026-12-13
+---
+
+Coding agents and laptops don't mix well. Close the lid and your agent stops in the middle of a task.
+
+Agents are happiest on a machine that stays on, and they run best on Linux. People keep reporting that heavy agent work, like git worktrees and big installs, is way slower on macOS.
+
+So the setup everyone lands on is an old PC, a VM or a cheap VPS, plus Tailscale, SSH, mosh and tmux. Getting there means spending an evening turning a stock Ubuntu install into a usable dev box. Then you do it all again on the next machine.
+
+[box](https://box.ommishra.in) is that evening, written down once.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/boxlx/box/main/install.sh | sudo bash
+```
+
+One command, and you can SSH in from anywhere and start working.
+
+<FramedImage
+  src="https://box.ommishra.in/og.png"
+  alt="box: turn any Linux machine into a box for your agents"
+/>
+
+---
+
+## What lands on the machine
+
+box installs a small, boring core and nothing else:
+
+- **access:** OpenSSH, mosh, tmux and Tailscale
+- **dev:** Docker with compose, git, gh, ripgrep, fd, fzf, jq, bat, btop
+- **languages:** [mise](https://mise.jdx.dev), with node, bun and python by default
+- **agents:** Claude Code, Codex and OpenCode, with Gemini CLI as an option
+
+No desktop, no theme, no dotfiles war. mosh is the quiet hero here: your session survives your laptop going to sleep or your connection dropping.
+
+---
+
+## Why not just make a distro?
+
+Because a distro means maintaining a kernel, packages and security updates. That's a full-time team's job, and you'd get nothing you could actually notice in return.
+
+So box is an **installer plus a CLI on Ubuntu LTS**, with Debian on the same code path. Ubuntu is what vendors, CI runners, cloud images and CUDA target first, so things just work.
+
+Arch was tempting, but a rolling release is the wrong trade on a machine you only reach remotely. One bad update and the box is gone until you're physically next to it. Fresh packages barely matter here anyway, since languages and agents come from mise and the vendors' own installers.
+
+The same code ships three ways:
+
+- `curl | sudo bash` on any fresh machine
+- a cloud-init file you paste when you create a VPS
+- an experimental autoinstall ISO for a bare PC
+
+---
+
+## A machine made to be changed by AI
+
+This is the part I care about most. I didn't want a setup script you run once and then pray. I wanted your agent to keep reshaping the machine, safely.
+
+So the whole box is described by one short file, `/etc/box/box.conf`:
+
+```bash
+BOX_LANGS="node@lts bun@latest python@3"
+BOX_AGENTS="claude codex opencode"
+BOX_MODULES=""
+BOX_PUBLIC_PORTS=""
+```
+
+`sudo box apply` makes the machine match it, and it's safe to run as many times as you want. Re-running it is how you fix drift.
+
+Everything else is a **module**: a tiny bash file with three functions.
+
+```bash
+MODULE_DESC="One line shown in 'box modules'"
+module_install() { apt_install caddy; systemctl enable --now caddy; }
+module_remove()  { systemctl disable --now caddy || true; apt-get remove -y caddy; }
+module_check()   { pkg_installed caddy; }
+```
+
+postgres, redis and zellij ship with it. Anything else, your agent can write.
+
+Every box also gets a guide for agents at `/etc/box/AGENTS.md`, and every agent is pre-wired to read it. So you just say _"add Redis and Go 1.24 to this box"_, and the agent does it through box instead of hacking at the system.
+
+And every change makes a **restore point** first. `/etc` is a git repo through etckeeper, and if your disk is btrfs, snapper takes whole-filesystem snapshots too. So when an agent breaks something, there's a restore point from right before it.
+
+---
+
+## The `docker run` that could leak your database
+
+My favourite bug showed up right after v0.1.
+
+The firewall rule is simple: the internet reaches SSH and mosh, your tailnet reaches everything. v0.1 set that up with ufw.
+
+Then it hit me: **ports published by Docker skip ufw completely.** Docker writes its own iptables rules. So on a public VPS, one `docker run -p 5432:5432` from an agent could put a database on the open internet.
+
+That's exactly the kind of thing an agent does without thinking twice.
+
+The fix lives in Docker's `DOCKER-USER` chain, which Docker checks before its own rules. box writes it, and a small systemd service loads it before Docker even starts:
+
+```bash
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER -i tailscale0 -j RETURN
+-A DOCKER-USER -i docker0 -j RETURN
+-A DOCKER-USER -i br-+ -j RETURN
+-A DOCKER-USER -o docker0 -j DROP
+-A DOCKER-USER -o br-+ -j DROP
+```
+
+This machine, other containers and the tailnet can reach your containers. The internet can't. If you actually want something public, you say so in one place:
+
+```bash
+sudo box config set BOX_PUBLIC_PORTS "80 443"
+sudo box apply
+```
+
+Drop a port from that list and the next apply closes it again. `box status` shows what's public, and flags Docker ports that aren't covered.
+
+---
+
+## Don't lock yourself out
+
+Messing with SSH and firewalls on a machine you can't touch is scary, so box is careful there:
+
+- password login stays on until your user has an SSH key, then it goes key-only
+- `sshd -t` checks the config before every reload
+- CI tests it on real KVM VMs, checking the firewall from outside and throwing in a reboot
+
+Still, it changes SSH, the firewall and users, so try it on a fresh VM first.
+
+---
+
+## Try it
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/boxlx/box/main/install.sh \
+  | sudo BOX_SSH_GITHUB_USER=you BOX_TAILSCALE_AUTHKEY=tskey-auth-… bash
+```
+
+That imports your SSH keys from GitHub and joins your tailnet in one go. A $5 VPS is plenty.
+
+It's early (v0.1), MIT licensed, and the code is on [GitHub](https://github.com/boxlx/box). Next on the roadmap: a GPU module, a web terminal so you can code from your phone, and one-step rollback.
+
+Turns out the best computer for an agent is the one you forgot was running.
